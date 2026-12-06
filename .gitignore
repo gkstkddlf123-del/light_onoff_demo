@@ -1,0 +1,29 @@
+# 가상환경
+.venv/
+venv/
+venv*/
+__pycache__/
+*.pyc
+
+# 데이터 (사진·영상 원본, 전처리 결과, 라벨 파일)
+data/
+*.HEIC
+*.heic
+*.zip
+
+# 학습 결과물 (모델 가중치, 실험 결과)
+checkpoints/
+checkpoints_*/
+results/
+results_*/
+*.pth
+*.pt
+
+# 실행 기록, 임시 파일
+logs/
+_tmp/
+
+# OS / 에디터
+.DS_Store
+.vscode/
+.idea/

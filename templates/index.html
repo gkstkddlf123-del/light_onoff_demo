@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>천장 조명 ON/OFF 판별</title>
+<style>
+  :root { --on:#e8a300; --off:#3b4a63; --unc:#8a8a8a; --bg:#f6f7f9; --card:#fff; --line:#e2e5ea; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; background:var(--bg); color:#1d2330; }
+  header { padding:18px 20px; background:#1d2330; color:#fff; }
+  header h1 { margin:0; font-size:20px; }
+  header small { opacity:.7; }
+  main { max-width:980px; margin:0 auto; padding:16px; }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; flex-wrap:wrap; }
+  .tabs button { border:1px solid var(--line); background:#fff; padding:9px 14px; border-radius:8px; cursor:pointer; font-size:14px; }
+  .tabs button.active { background:#1d2330; color:#fff; border-color:#1d2330; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:14px; }
+  .row { display:flex; gap:16px; flex-wrap:wrap; }
+  .row > div { flex:1 1 300px; }
+  img.preview, video { width:100%; border-radius:8px; background:#000; }
+  .result { font-size:26px; font-weight:700; padding:14px; border-radius:10px; text-align:center; color:#fff; }
+  .result.on { background:var(--on); } .result.off { background:var(--off); } .result.uncertain { background:var(--unc); }
+  .bar { height:12px; background:#e6e8ec; border-radius:6px; overflow:hidden; margin:8px 0 4px; }
+  .bar > i { display:block; height:100%; background:var(--on); }
+  .msg { margin-top:10px; font-size:14px; line-height:1.5; }
+  input[type=text] { padding:8px; border:1px solid var(--line); border-radius:6px; width:200px; }
+  label.btn, button.act { display:inline-block; padding:9px 14px; background:#2f6fde; color:#fff; border-radius:8px; cursor:pointer; border:0; font-size:14px; }
+  canvas { width:100%; height:auto; border:1px solid var(--line); border-radius:8px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { border-bottom:1px solid var(--line); padding:6px; text-align:left; }
+  .hidden { display:none; }
+  .muted { color:#6b7280; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>💡 천장 조명 ON/OFF 판별기</h1>
+  <small>모델: {{ model }} · 빈 강의실 소등 확인용 데모</small>
+</header>
+<main>
+  <div class="card">
+    장소 메모: <input type="text" id="location" placeholder="예) 공학관 301호">
+    <span class="muted">— 판정 기록에 함께 저장됩니다</span>
+  </div>
+
+  <div class="tabs">
+    <button data-tab="photo" class="active">📷 사진</button>
+    <button data-tab="video">🎞 영상</button>
+    <button data-tab="cam">🔴 실시간 카메라</button>
+    <button data-tab="log">📋 판정 기록</button>
+  </div>
+
+  <!-- 사진 -->
+  <section id="tab-photo" class="card">
+    <label class="btn">사진 선택 / 촬영
+      <input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
+    </label>
+    <span class="muted">휴대폰에서 접속하면 카메라가 바로 열립니다</span>
+    <div class="row" style="margin-top:12px">
+      <div><img id="photoPreview" class="preview hidden"></div>
+      <div id="photoResult"></div>
+    </div>
+  </section>
+
+  <!-- 영상 -->
+  <section id="tab-video" class="card hidden">
+    <label class="btn">영상 선택
+      <input type="file" id="videoInput" accept="video/*" hidden>
+    </label>
+    <span class="muted">0.5초 간격으로 프레임을 뽑아 판정합니다</span>
+    <div class="row" style="margin-top:12px">
+      <div><video id="videoPreview" controls class="hidden"></video></div>
+      <div id="videoResult"></div>
+    </div>
+    <canvas id="timeline" class="hidden" width="900" height="160"></canvas>
+  </section>
+
+  <!-- 웹캠 -->
+  <section id="tab-cam" class="card hidden">
+    <button class="act" id="camStart">카메라 시작</button>
+    <button class="act" id="camStop" style="background:#888">정지</button>
+    <span class="muted">1초마다 판정 · 최근 5회 평균으로 안정화</span>
+    <div class="row" style="margin-top:12px">
+      <div><video id="cam" autoplay playsinline muted></video></div>
+      <div id="camResult"></div>
+    </div>
+  </section>
+
+  <!-- 기록 -->
+  <section id="tab-log" class="card hidden">
+    <table><thead><tr><th>시각</th><th>입력</th><th>장소</th><th>결과</th><th>P(on)</th></tr></thead>
+      <tbody id="logBody"></tbody></table>
+  </section>
+</main>
+
+<script>
+const NAMES = { on: "💡 조명 켜짐 (ON)", off: "🌑 조명 꺼짐 (OFF)", uncertain: "❓ 불확실" };
+const MSGS = {
+  on: "조명이 켜져 있습니다. 빈 강의실이라면 소등해 주세요.",
+  off: "조명이 꺼져 있습니다. 에너지 절약 상태입니다.",
+  uncertain: "자연광·반사광 등으로 판단이 어렵습니다. 조명 패널이 잘 보이도록 다시 찍어 주세요."
+};
+const loc = () => document.getElementById("location").value;
+
+function resultHTML(r, extra = "") {
+  const pct = (r.prob_on * 100).toFixed(1);
+  return `<div class="result ${r.label}">${NAMES[r.label]}</div>
+    <div class="bar"><i style="width:${pct}%"></i></div>
+    <div class="muted">켜짐 확률 P(on) = ${pct}%${r.ms ? ` · 처리 시간 ${r.ms}ms` : ""}</div>
+    <div class="msg">${MSGS[r.label]}</div>${extra}
+    ${r.cam ? `<div style="margin-top:10px"><div class="muted">Grad-CAM: 모델이 주목한 영역</div><img class="preview" style="max-width:300px" src="${r.cam}"></div>` : ""}`;
+}
+
+// 탭
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  ["photo", "video", "cam", "log"].forEach(t =>
+    document.getElementById("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
+  if (b.dataset.tab === "log") loadLogs();
+});
+
+// 사진
+document.getElementById("photoInput").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = document.getElementById("photoPreview");
+  img.src = URL.createObjectURL(f); img.classList.remove("hidden");
+  const box = document.getElementById("photoResult"); box.innerHTML = "판정 중…";
+  const fd = new FormData(); fd.append("file", f); fd.append("location", loc());
+  const r = await (await fetch("/api/image", { method: "POST", body: fd })).json();
+  box.innerHTML = r.error ? r.error : resultHTML(r);
+};
+
+// 영상
+document.getElementById("videoInput").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const v = document.getElementById("videoPreview");
+  v.src = URL.createObjectURL(f); v.classList.remove("hidden");
+  const box = document.getElementById("videoResult"); box.innerHTML = "프레임 분석 중… (영상 길이에 따라 수십 초)";
+  const fd = new FormData(); fd.append("file", f); fd.append("location", loc());
+  const r = await (await fetch("/api/video", { method: "POST", body: fd })).json();
+  if (r.error) { box.innerHTML = r.error; return; }
+  box.innerHTML = resultHTML({ ...r, cam: r.rep_cam },
+    `<div class="msg">분석 프레임 ${r.n_frames}개 · ON 프레임 비율 ${(r.on_ratio * 100).toFixed(0)}% · 대표 프레임 ${r.rep_time}s</div>`);
+  drawTimeline(r.times, r.probs);
+};
+
+function drawTimeline(times, probs) {
+  const c = document.getElementById("timeline"); c.classList.remove("hidden");
+  const g = c.getContext("2d"), W = c.width, H = c.height, P = 28;
+  g.clearRect(0, 0, W, H);
+  const y = p => 10 + (1 - p) * (H - 30);
+  g.fillStyle = "#f0f0f0"; g.fillRect(P, y(0.65), W - P - 8, y(0.35) - y(0.65));  // 불확실 구간
+  g.strokeStyle = "#ccc"; g.beginPath();
+  g.moveTo(P, y(0.5)); g.lineTo(W - 8, y(0.5)); g.stroke();
+  g.fillStyle = "#555"; g.font = "11px sans-serif";
+  g.fillText("ON", 2, y(1) + 8); g.fillText("OFF", 2, y(0)); g.fillText("0.5", 2, y(0.5) + 4);
+  const x = i => P + (W - P - 8) * (probs.length > 1 ? i / (probs.length - 1) : 0.5);
+  g.strokeStyle = "#e8a300"; g.lineWidth = 2; g.beginPath();
+  probs.forEach((p, i) => i ? g.lineTo(x(i), y(p)) : g.moveTo(x(i), y(p))); g.stroke();
+  probs.forEach((p, i) => { g.fillStyle = p >= 0.5 ? "#e8a300" : "#3b4a63"; g.fillRect(x(i) - 2, y(p) - 2, 4, 4); });
+  g.fillStyle = "#555"; g.fillText("0s", P, H - 4); g.fillText(times[times.length - 1] + "s", W - 40, H - 4);
+}
+
+// 웹캠
+let stream = null, timer = null, recent = [];
+document.getElementById("camStart").onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+  } catch (e) {
+    document.getElementById("camResult").innerHTML =
+      "카메라를 열 수 없습니다. (휴대폰은 HTTPS가 아니면 실시간 카메라가 막힐 수 있어요 → 사진 탭 이용)";
+    return;
+  }
+  const v = document.getElementById("cam"); v.srcObject = stream;
+  const cv = document.createElement("canvas");
+  timer = setInterval(async () => {
+    if (!v.videoWidth) return;
+    cv.width = 320; cv.height = Math.round(320 * v.videoHeight / v.videoWidth);
+    cv.getContext("2d").drawImage(v, 0, 0, cv.width, cv.height);
+    const r = await (await fetch("/api/frame", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image: cv.toDataURL("image/jpeg", 0.8) })
+    })).json();
+    recent.push(r.prob_on); if (recent.length > 5) recent.shift();
+    const p = recent.reduce((a, b) => a + b) / recent.length;
+    const label = p > 0.35 && p < 0.65 ? "uncertain" : p >= 0.5 ? "on" : "off";
+    document.getElementById("camResult").innerHTML = resultHTML({ prob_on: p, label },
+      `<div class="muted">현재 프레임 P(on) = ${(r.prob_on * 100).toFixed(1)}%</div>`);
+  }, 1000);
+};
+document.getElementById("camStop").onclick = () => {
+  clearInterval(timer); recent = [];
+  if (stream) stream.getTracks().forEach(t => t.stop());
+};
+
+// 기록
+async function loadLogs() {
+  const { rows } = await (await fetch("/api/logs")).json();
+  document.getElementById("logBody").innerHTML = rows.length ? rows.map(r =>
+    `<tr><td>${r.time}</td><td>${r.source}</td><td>${r.location}</td><td>${NAMES[r.result] || r.result}</td><td>${(+r.prob_on).toFixed(3)}</td></tr>`
+  ).join("") : `<tr><td colspan="5" class="muted">아직 기록이 없습니다</td></tr>`;
+}
+</script>
+</body>
+</html>
